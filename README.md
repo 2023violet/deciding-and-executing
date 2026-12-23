@@ -1,4 +1,4 @@
-> **状态：v6.0.0 本地候选，非稳定发布。** 真实 Agent 的行为对照评测尚未运行；各版本改了什么、验证到哪一层，见 [CHANGELOG](CHANGELOG.md)，历次评审与验收记录在 [docs/history/](docs/history/)。
+> **状态：v6.1.0 本地候选，非稳定发布。** 真实 Agent 的行为对照评测尚未运行；各版本改了什么、验证到哪一层，见 [CHANGELOG](CHANGELOG.md)，历次评审与验收记录在 [docs/history/](docs/history/)。
 
 # deciding-and-executing · 从决策到执行，再到收拾干净
 
@@ -9,7 +9,7 @@
 > **closing-out** 负责整个仓库的知识：工作结束后，让 README、docs、规则文件、决策记录重新与代码现状一致。
 > 闸门由脚本把守。脚本只宣称它能验证的东西：能验证的就强制，不能验证的（比如"是不是真人同意的"）就明说，并交给宿主的审批机制。
 
-![version](https://img.shields.io/badge/version-6.0.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![version](https://img.shields.io/badge/version-6.1.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ---
 
@@ -28,6 +28,7 @@
 - [设计原则与依据](#设计原则与依据)
 - [已知局限](#已知局限)
 - [常见问题](#常见问题)
+- [从 6.0 升级](#从-60-升级)
 - [从 5.0 升级](#从-50-升级)
 - [从 4.2 升级](#从-42-升级)
 - [从 4.1 升级](#从-41-升级)
@@ -184,7 +185,7 @@
 **`audit.py`**（只读）
 
 ```bash
-python3 scripts/audit.py [--root .] [--base main] [--rename 旧=新 ...] [--exclude 'glob' ...] [--max-findings 200]
+python3 scripts/audit.py [--root .] [--base main] [--rename 旧=新 ...] [--exclude 'glob' ...] [--max-findings 200] [--format json|text]
 ```
 
 | 检查项 | 发现什么 |
@@ -193,6 +194,7 @@ python3 scripts/audit.py [--root .] [--base main] [--rename 旧=新 ...] [--excl
 | `rule-refs` | 规则文件里的 `@导入`、路径、`npm` / `make` / `just` 命令不存在 |
 | `doc-commands` | README 与 docs 里的命令不存在 |
 | `dead-links` | 相对链接指向不存在的文件（忽略代码块与行内代码） |
+| `doc-paths` | 文档用反引号提到的文件，Git 历史里有、现在已删除 |
 | `stale-names` | `--rename` 旧名字残留（跳过历史文件；正确处理新旧名互为前缀） |
 | `duplicate-lines` | 同一句较长的话出现在多个文档 |
 | `residue` | 计划草稿、调试脚本、旧副本、未跟踪文件（文件名含空格、引号、中文也能正确识别） |
@@ -301,6 +303,14 @@ bash dev/evals/closing-out/make_fixture.sh /tmp/fixture-co                      
 **它会改我的 Agent 记忆吗？** 默认不会。
 
 **为什么不直接用别人的收尾技能？** 可以用，思路相通。这里的 closing-out 与 deciding-and-executing 共享一套接口与约定，并把更多检查交给了脚本。
+
+## 从 6.0 升级
+
+进行中的工作区不需要迁移，已有的确认保持有效。会影响你的变化：
+- **验证命令用到被 Git 忽略的脚本时，旧证据要重跑一次**：这类文件不在代码指纹里，6.1 起另记内容哈希。`check plan` 会提醒把验证脚本提交进仓库。
+- **可以声明历史目录**：在仓库根目录写 `.closing-out.json`，例如 `{"history": ["docs/evidence/*"]}`，其中的失效链接降为 info，不再卡住 `sync`。打包模板、测试夹具用 `exclude`。
+- **审计可以直接读**：`audit.py --format text`。重复语句按文件组合并，重定向输出固定为 UTF-8。
+- **审计会多一类 warn**：`doc-paths` 列出文档里提到、但已从仓库删除的文件。
 
 ## 从 5.0 升级
 

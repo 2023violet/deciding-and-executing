@@ -969,9 +969,69 @@ def two_step(ctx, kind, payload, confirm, preview):
 
 
 # ---------------------------------------------------------------- 证据
-def fresh_command_pass(step, fp):
+def uncovered_inputs(ctx, step):
+    """验证命令里直接写出、却不在代码指纹里的文件：被 Git 忽略的、工作区里的、仓库外的。
+    返回 {显示路径: 绝对路径}。只看命令里出现的路径，看不到脚本自己再读取或导入的文件。"""
+    argv, cmd = verify_spec(step)
+    if not ctx.git or not cmd:
+        return {}
+    tokens = argv or [t.strip("\"'") for t in re.findall(r'"[^"]+"|\'[^\']+\'|[^\s;&|<>()]+', cmd)]
+    spaces = [os.path.realpath(os.path.join(ctx.root, w)) for w in set(find_workspaces(ctx.root, True)) | {ctx.rel}]
+    found, inner = {}, {}
+    for i, token in enumerate(tokens):
+        for t in {token, token.split("=", 1)[-1]}:         # 也识别 --config=路径
+            path = os.path.realpath(os.path.join(ctx.root, t)) if t and "\0" not in t else ""
+            if not path or not os.path.isfile(path):
+                continue
+            if not inside(path, ctx.root):
+                if i:                                      # 第一个词在仓库外时是解释器或系统程序
+                    found[path.replace(os.sep, "/")] = path
+                continue
+            rel = os.path.relpath(path, os.path.realpath(ctx.root)).replace(os.sep, "/")
+            if any(inside(path, w) for w in spaces):
+                found[rel] = path
+            else:
+                inner[rel] = path
+    for rel, path in inner.items():
+        if run(["git", "check-ignore", "-q", "--", rel], ctx.root)[0] == 0:
+            found[rel] = path
+    return found
+
+
+def stream_sha(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()[:16]
+    except OSError:
+        return None
+
+
+# 依赖目录里的程序由包管理器安装，绑定哈希即可，不必提醒
+_DEPENDENCY_DIRS = {"node_modules", ".venv", "venv", "env", ".tox", "vendor"}
+
+
+def uncovered_input_warnings(ctx, plan):
+    res = []
+    for s in plan["steps"]:
+        names = [n for n in uncovered_inputs(ctx, s) if not _DEPENDENCY_DIRS & set(n.split("/"))]
+        if names:
+            res.append("步骤 %s 的验证命令用到了代码指纹不覆盖的文件（被 Git 忽略、在工作区里或在仓库外）：%s。脚本会记录它的内容哈希，"
+                       "但它引用的其他文件仍不受保护；请把验证脚本提交进仓库。如果它只是核对以前生成的结果文件，那不算重新验证，应改为直接运行测试"
+                       % (sid_key(s.get("id")), "、".join(sorted(names))))
+    return res
+
+
+def fresh_command_pass(ctx, step, fp):
     ev = [e for e in step.get("evidence", []) if e.get("kind") == "command"]
-    return bool(ev) and bool(ev[-1].get("ok")) and fp is not None and ev[-1].get("fingerprint") == fp
+    if not (ev and ev[-1].get("ok") and fp is not None and ev[-1].get("fingerprint") == fp):
+        return False
+    recorded = ev[-1].get("uncovered_inputs")
+    if recorded is None:                 # 6.1 之前的证据没有记录：用到了这类文件就要重跑一次
+        return not uncovered_inputs(ctx, step)
+    return all(stream_sha(os.path.join(ctx.root, name)) == digest for name, digest in recorded.items())
 
 
 def artifact_issues(ctx, step, fp):
@@ -1015,7 +1075,7 @@ def has_verify(step):
 def stale_verified_step(ctx, step, fp):
     """只对命令和文件型的可验证证据检查；文字证据维持显式未验证状态。"""
     if has_verify(step):
-        return None if fresh_command_pass(step, fp) else "命令验证已失效或未通过"
+        return None if fresh_command_pass(ctx, step, fp) else "命令验证已失效或未通过"
     if any(isinstance(e, dict) and e.get("kind") == "artifact" for e in step.get("evidence", [])):
         return artifact_issues(ctx, step, fp)
     return None
@@ -1027,6 +1087,7 @@ def run_verify(ctx, step, timeout, fp_before=None):
         raise Refuse("步骤 %s 没有验证命令（verify_argv / verify_cmd），无法由脚本执行验证" % step.get("id"), 2)
     if fp_before is None:
         fp_before = fingerprint(ctx)
+    inputs = {name: (path, stream_sha(path)) for name, path in uncovered_inputs(ctx, step).items()}
     started = dt.datetime.now()
     try:
         if argv:
@@ -1044,6 +1105,8 @@ def run_verify(ctx, step, timeout, fp_before=None):
     ev = {"kind": "command", "cmd": cmd, "exit_code": code, "ok": code == 0 and fp_before == fp_after,
           "at": now(), "seconds": round((dt.datetime.now() - started).total_seconds(), 1),
           "fingerprint": fp_after, "output_tail": text[-OUTPUT_TAIL:], "output_sha": sha(output, 16)}
+    # 运行中被改写的是命令自己的输出（如测试报告），不是输入，不绑定
+    ev["uncovered_inputs"] = {name: digest for name, (path, digest) in inputs.items() if stream_sha(path) == digest}
     if fp_before != fp_after:
         ev["note"] = "验证命令执行期间代码发生变化，本次结果不作为通过证据"
     step.setdefault("evidence", []).append(ev)
@@ -1098,6 +1161,7 @@ def cmd_preflight(a, ctx):
                     continue
                 checks.append({"step": step["id"], "command": cmd,
                                "review_required": True, "hazards": verify_command_review(cmd)})
+            warnings += uncovered_input_warnings(ctx, plan)
         except Refuse as e:
             warnings.append("无法读取当前计划：" + e.reason)
     out({"ok": True, "read_only": True, "root": ctx.root, "git": ctx.git,
@@ -1120,7 +1184,7 @@ def coverage_quality(ctx, step, fp, cache):
             quality = "PENDING"
         elif failure:
             quality = "STALE"
-        elif has_verify(step) and fresh_command_pass(step, fp):
+        elif has_verify(step) and fresh_command_pass(ctx, step, fp):
             quality = "COMMAND_PASS"
         elif any(isinstance(e, dict) and e.get("kind") == "artifact" for e in evidence):
             quality = "ARTIFACT_INTACT"
@@ -1214,6 +1278,7 @@ def cmd_check(a, ctx):
              else light_next(ctx, ci=ci)}, 0 if not errors else 1)
     plan = load_plan(ctx)
     errors, warnings = plan_errors(plan, ci)
+    warnings += uncovered_input_warnings(ctx, plan)
     missing = [sid_key(s.get("id")) for s in plan["steps"] if not has_verify(s)]
     suggestions = suggest_verify_commands(ctx.root) if missing else []
     if suggestions:
@@ -1267,6 +1332,7 @@ def cmd_gate(a, ctx):
         raise Refuse("高风险档必须分别确认 gate A 与 gate B：方向和计划各自需要用户看清后同意", 2,
                      next=nx(ctx, ("gate", "A"), "next.gate_a"))
     errors, warnings_b = plan_errors(plan, ci)
+    warnings_b += uncovered_input_warnings(ctx, plan)
     if errors:
         out({"ok": False, "gate": "B", "errors": errors, "warnings": warnings_b,
              "next": nx(ctx, ("check", "plan"), "next.fix_plan", n=len(errors))}, 1)
@@ -1325,7 +1391,7 @@ def evidence_state(ctx, step, fp, fp_known=True):
             return "failed"
         if not fp_known or fp is None:
             return "unknown"
-        return "fresh" if fresh_command_pass(step, fp) else "stale"
+        return "fresh" if fresh_command_pass(ctx, step, fp) else "stale"
     if any(e.get("kind") == "artifact" for e in evidence):
         if artifact_issues(ctx, step, fp if fp_known else None):
             return "stale"
@@ -1502,7 +1568,7 @@ def cmd_step(a, ctx):
     if new == "done":
         fp = fingerprint(ctx)
         if has_verify(s):
-            if not fresh_command_pass(s, fp):
+            if not fresh_command_pass(ctx, s, fp):
                 ev = run_verify(ctx, s, a.timeout, fp_before=fp)
                 t = track_verify(plan, ci, s, ev)
                 if not ev["ok"]:
@@ -2554,6 +2620,7 @@ def cmd_prove(a, ctx):
     out({"ok": verdict == "verified", "verdict": verdict, "command": ev["cmd"], "exit_code": ev["exit_code"],
          "seconds": ev["seconds"], "fingerprint": ev["fingerprint"], "output_tail": ev["output_tail"][-1000:],
          "note": ev.get("note") or T(ctx, "prove." + verdict),
+         "uncovered_inputs": sorted(ev["uncovered_inputs"]),
          "limits": T(ctx, "prove.limits"),
          "next": nx(ctx, ("status",), "next.prove_workspace") if has_ws and verdict == "verified"
          else nx(ctx, None, "next.prove_" + ("done" if verdict == "verified" else verdict))},
