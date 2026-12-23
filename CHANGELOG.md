@@ -2,6 +2,36 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。本文件是本仓库**版本、验证结果与测试数量的唯一权威位置**，README 与教程只链接到这里。
 
+## [6.1.0] - 2026-12-22（本地候选）
+
+- deciding-and-executing 6.1.0；closing-out 2.4.0。
+- 一句话：修正真实项目使用中暴露的三类缺陷。依据是 ShareReady、Hollow-Gimbal、shanhe-atlas、Falcon-Studio 四个仓库里的工作区与会话记录。
+
+### 修复：证据可以被架空
+- 验证命令里直接写出的文件，如果不在代码指纹内（被 Git 忽略、在工作区里、在仓库外），脚本另记内容哈希（`uncovered_inputs`）：内容改变或文件被删，证据就过期。此前改掉 `target/` 下的验证脚本，旧证据仍算有效。
+- 命令运行时自己改写的文件（如测试报告）视为输出，不绑定。
+- `check plan`、计划确认的预览和 `preflight` 会列出这类文件并提醒提交进仓库；`prove` 输出 `uncovered_inputs`。依赖目录（`node_modules`、`.venv` 等）里的程序只绑定，不提醒。
+- 6.1 之前的证据没有这项记录：只有用到这类文件的步骤需要重跑一次。
+
+### 修复：历史文档的失效链接卡住收尾
+- 新增项目配置 `.closing-out.json` 的 `history`：其中文档的失效链接降为 info，也不查旧名字、命令、路径和重复语句。`exclude` 与 `--exclude` 相同，用于打包模板和测试夹具，`sync` 也会遵守。两项都不影响规则文件与根目录 README；使用的模式和降级条数写在输出的 `history` 字段。配置写错会报 error。
+
+### 修复：审计输出难读、误报
+- 新增 `--format text`：error 与 warn 逐条，info 按类合计。
+- 重复语句按"出现在哪些文件"合并成一条。
+- stdout 与 stderr 重定向到同一个文件时省略摘要，文件仍是合法 JSON；重定向时固定用 UTF-8，不再因系统编码乱码或中途报错。
+- 规则里"不要恢复 `old/`"这类说法提到的路径降为 info；省略上级目录的路径不再误报。
+- 新增 `doc-paths`：文档用反引号提到、Git 历史里有而现在已删除的文件，按文档合并成一条 warn。
+
+### 已知限制
+- 脚本只看得到命令里直接写出的文件，看不到它再导入或读取的其他文件，也判断不了命令是在重新测试还是在核对旧结果。
+- Windows 上把 stdout 与 stderr 合并进**管道**（不是文件）时，摘要仍会混进 JSON；用 `--format text` 或分开重定向。
+
+### 验证
+- 环境：Windows 10 + Python 3.13 + Git for Windows（2026-12-22）。回归测试 214 项全部通过（2 项符号链接用例在 Windows 上跳过），其中新增 19 项。
+- 用新审计只读检查四个真实仓库：shanhe-atlas 的重复语句提示从 844 条合并为 81 条；Hollow-Gimbal 的 4 条规则路径误报与 ShareReady 的 1 条误报消失。
+- 触发描述没有改动，未重跑触发评测。真实 Agent 的行为对照与 macOS 仍未验证。
+
 ## [6.0.0] - 2026-11-19（本地候选）
 
 - deciding-and-executing 6.0.0；closing-out 2.3.0。

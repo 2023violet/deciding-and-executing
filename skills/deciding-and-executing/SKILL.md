@@ -18,7 +18,7 @@ allowed-tools:
   - Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/de.py" preflight *)
   - Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/de.py" coverage *)
 metadata:
-  version: "6.0.0"
+  version: "6.1.0"
   language: zh-CN
   companion: closing-out
 ---
@@ -72,7 +72,7 @@ metadata:
 ## 5. 容易出错的地方
 
 - **把活动当步骤**："研究竞品"不是步骤，"列出 5 个竞品的价格对比表"才是。写不出完成判据，说明还没拆好。
-- **能写验证命令却不写**：命令证据是唯一能被脚本复核的证据。测试、构建、lint、`curl -f` 检查都写成 `verify_argv`。
+- **能写验证命令却不写**：命令证据是唯一能被脚本复核的证据。测试、构建、lint、`curl -f` 检查都写成 `verify_argv`。验证脚本要提交进仓库，并且真的重新运行检查；核对以前生成的结果文件不算验证。
 - **用旧证据交付**：代码改过之后旧的命令证据就失效了，审查前先 `verify --all`。
 - **为了过确认而改标准**：改成功标准、放宽判据、删测试都会让确认失效，要告诉用户为什么改。
 - **最危险的假设排在最后**：先做能推翻方向的那一步。

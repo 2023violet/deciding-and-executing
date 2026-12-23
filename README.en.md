@@ -1,4 +1,4 @@
-> **Status: v6.0.0 local candidate, not a stable release.** Paired real-agent behavior evaluations haven't been run. What changed in each version and how far it was verified is in the [CHANGELOG](CHANGELOG.md); past reviews and validation records are in [docs/history/](docs/history/) (Chinese).
+> **Status: v6.1.0 local candidate, not a stable release.** Paired real-agent behavior evaluations haven't been run. What changed in each version and how far it was verified is in the [CHANGELOG](CHANGELOG.md); past reviews and validation records are in [docs/history/](docs/history/) (Chinese).
 
 # deciding-and-executing · From decision to delivery to a clean repo
 
@@ -9,7 +9,7 @@
 > **closing-out** owns the repository's knowledge: when a stretch of work ends, it brings the README, docs, rule files and decision records back in line with the code.
 > Scripts guard the gates, and they only claim what they can actually verify. What they can verify, they enforce. What they can't (for example, "did a human really approve this?"), they say so plainly and hand off to the host's approval mechanism.
 
-![version](https://img.shields.io/badge/version-6.0.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![version](https://img.shields.io/badge/version-6.1.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 > **Language note:** the skills' instructions, templates and script messages are in Simplified Chinese. Claude and GPT models read them fine and reply in your language.
 
@@ -30,6 +30,7 @@
 - [Design principles and evidence](#design-principles-and-evidence)
 - [Known limitations](#known-limitations)
 - [FAQ](#faq)
+- [Upgrading from 6.0](#upgrading-from-60)
 - [Upgrading from 5.0](#upgrading-from-50)
 - [Upgrading from 4.2](#upgrading-from-42)
 - [Upgrading from 4.1](#upgrading-from-41)
@@ -193,7 +194,7 @@ Exit codes: `0` success; `1` check failed; `2` usage or data error; `3` refused 
 **`audit.py`** (read-only)
 
 ```bash
-python3 scripts/audit.py [--root .] [--base main] [--rename OLD=NEW ...] [--exclude 'glob' ...] [--max-findings 200]
+python3 scripts/audit.py [--root .] [--base main] [--rename OLD=NEW ...] [--exclude 'glob' ...] [--max-findings 200] [--format json|text]
 ```
 
 | Check | What it finds |
@@ -202,6 +203,7 @@ python3 scripts/audit.py [--root .] [--base main] [--rename OLD=NEW ...] [--excl
 | `rule-refs` | `@imports`, paths, or `npm` / `make` / `just` commands in rule files that don't exist |
 | `doc-commands` | Commands in the README and docs that don't exist |
 | `dead-links` | Relative links to missing files (code blocks and inline code are ignored) |
+| `doc-paths` | Files a doc names in backticks that exist in Git history but have since been deleted |
 | `stale-names` | Leftovers of `--rename` names. Skips history files and correctly handles a new name that is a prefix of the old one, or the reverse |
 | `duplicate-lines` | The same long sentence in several documents |
 | `residue` | Plan drafts, debug scripts, old copies, untracked files, including names with spaces, quotes or non-ASCII characters |
@@ -308,6 +310,14 @@ Full rationale: [evidence.md](skills/deciding-and-executing/references/evidence.
 **Will it change my agent memory?** Not by default.
 
 **Why not use someone else's cleanup skill?** You can; the ideas overlap. closing-out shares one interface and set of conventions with deciding-and-executing, and moves more of the checking into a script.
+
+## Upgrading from 6.0
+
+In-progress workspaces need no migration and existing confirmations stay valid. What changes for you:
+- **Old evidence must be re-run once if its verify command uses a Git-ignored script**: such files are outside the code fingerprint, so 6.1 records their content hash separately. `check plan` reminds you to commit verification scripts.
+- **You can declare history directories**: put `.closing-out.json` in the repo root, e.g. `{"history": ["docs/evidence/*"]}`. Dead links there drop to info and no longer block `sync`. Use `exclude` for packaging templates and test fixtures.
+- **The audit is readable as is**: `audit.py --format text`. Duplicate sentences are grouped by the files that share them, and redirected output is always UTF-8.
+- **One new kind of warn**: `doc-paths` lists files that docs mention but that have been deleted from the repo.
 
 ## Upgrading from 5.0
 

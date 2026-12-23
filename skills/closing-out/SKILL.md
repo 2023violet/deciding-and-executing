@@ -3,7 +3,7 @@ name: closing-out
 description: 工作告一段落后，让项目里的文档、规则文件和决策记录重新与代码一致。遇到以下情况，在搜索、改文档或删文件之前先调用本技能，不要直接动手：会话收尾（"今天先到这""收个尾""擦屁股"）；重构、改名、删模块后要同步 README、docs、AGENTS.md、CLAUDE.md，或查还有哪些文档提到被删的东西；发布或里程碑后整理仓库、核对 CHANGELOG 与版本号；交接给别人或下一个 Agent（clean handoff）；CLAUDE.md 与 AGENTS.md 各写各的、冲突或引用失效；清理计划草稿、调试脚本、xxx_old 这类残留；.decision 归档后做知识同步。它比通用的整理做法多一个只读审计脚本，能查出失效链接、过期命令、规则链冲突和残留文件。不用于写新功能、修报错、整理数据或文案，也不用于复盘决策本身。Use this skill before searching, editing docs or deleting files when wrapping up a session, syncing docs, AGENTS.md or CLAUDE.md after a refactor, rename or deletion, tidying a repo after a release, preparing a clean handoff, fixing conflicting rule files, or removing leftover plan and debug files. Not for features, bug fixes or retrospectives.
 license: MIT
 metadata:
-  version: "2.3.0"
+  version: "2.4.0"
   language: zh-CN
   companion: deciding-and-executing
 ---
@@ -55,9 +55,11 @@ metadata:
 - [ ] 7 用户确认后删除，再跑一次审计
 ```
 
-**1 审计**：从项目目录运行本技能目录下的 `scripts/audit.py`（下文简写为 `audit.py`；Claude Code 中是 `python "${CLAUDE_SKILL_DIR}/scripts/audit.py"`，其他宿主用技能安装位置的绝对路径；macOS / Linux 用 `python3`，Windows 用 `python`）；本次改过名字时加 `--rename 旧名=新名`（可重复），对比分支时加 `--base main`，测试夹具等不该检查的目录用 `--exclude 'path/*'`。脚本只读，不改任何文件。读 `inventory` 了解规则文件、各目录的有效规则链和改动范围，读 `findings` 了解问题。
+**1 审计**：从项目目录运行本技能目录下的 `scripts/audit.py`（下文简写为 `audit.py`；Claude Code 中是 `python "${CLAUDE_SKILL_DIR}/scripts/audit.py"`，其他宿主用技能安装位置的绝对路径；macOS / Linux 用 `python3`，Windows 用 `python`）；本次改过名字时加 `--rename 旧名=新名`（可重复），对比分支时加 `--base main`，测试夹具等不该检查的目录用 `--exclude 'path/*'`。脚本只读，不改任何文件。先用 `--format text` 直接读结果（error 和 warn 逐条、info 合计），需要程序处理时再用默认的 JSON。读 `inventory` 了解规则文件、各目录的有效规则链和改动范围，读 `findings` 了解问题。
 
 **审计能证明什么、不能证明什么**——它只做静态审计（输出里 `evidence_level: static` 和 `limits`）。`error 0` 只表示已实现的规则没发现问题，**不表示文档正确**：README 说"用 SQLite"而代码已换成 PostgreSQL，审计发现不了。`complete: false`（输出被截断）时，结果不能当作通过，调大 `--max-findings` 重跑。
+
+**历史记录里的失效链接不必逐条修**：归档、旧证据这类不再更新的文档，把目录写进仓库根目录的 `.closing-out.json`，如 `{"history": ["docs/evidence/*"]}`，其中的失效链接就降为 info，`sync` 也不会被它们卡住。先把目录和理由给用户看，同意后再加；链接要到打包后才成立的模板、故意写错的测试夹具用同一文件的 `exclude`。仍在使用的文档不能这样处理。用了这项配置，报告里要写明目录和降级条数（输出的 `history` 字段）。
 
 **2 事实差异表**：对每条要处理的发现，写清四列——事实来源（哪段代码/哪次运行证明了现状）→ 过时的位置 → 打算怎么改 → 怎么验证改对了。审计脚本找不到的差异（例如 README 描述的功能已被删掉）需要你读代码比对，按 [references/routing.md](references/routing.md) 的路由表逐项检查。
 

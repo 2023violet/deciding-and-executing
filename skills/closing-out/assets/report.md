@@ -19,7 +19,7 @@
 |---|---|---|
 
 ## 复核结果
-- 静态审计：error [n]，warn [n]，complete [true/false]，代码指纹 [fingerprint]（未处理的 warn 逐条说明原因）
+- 静态审计：error [n]，warn [n]，complete [true/false]，代码指纹 [fingerprint]，声明为历史的失效链接 [history.dead_links] 条（未处理的 warn 逐条说明原因）
 - 运行过的检查：[命令与结果]
 
 ## 需要你决定
