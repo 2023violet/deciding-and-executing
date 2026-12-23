@@ -1,4 +1,4 @@
-> **Status: v6.1.0 local candidate, not a stable release.** Paired real-agent behavior evaluations haven't been run. What changed in each version and how far it was verified is in the [CHANGELOG](CHANGELOG.md); past reviews and validation records are in [docs/history/](docs/history/) (Chinese).
+> **Status: v6.2.0 local candidate, not a stable release.** Paired real-agent behavior evaluations haven't been run. What changed in each version and how far it was verified is in the [CHANGELOG](CHANGELOG.md); past reviews and validation records are in [docs/history/](docs/history/) (Chinese).
 
 # deciding-and-executing · From decision to delivery to a clean repo
 
@@ -9,7 +9,7 @@
 > **closing-out** owns the repository's knowledge: when a stretch of work ends, it brings the README, docs, rule files and decision records back in line with the code.
 > Scripts guard the gates, and they only claim what they can actually verify. What they can verify, they enforce. What they can't (for example, "did a human really approve this?"), they say so plainly and hand off to the host's approval mechanism.
 
-![version](https://img.shields.io/badge/version-6.1.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![version](https://img.shields.io/badge/version-6.2.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 > **Language note:** the skills' instructions, templates and script messages are in Simplified Chinese. Claude and GPT models read them fine and reply in your language.
 
@@ -30,6 +30,7 @@
 - [Design principles and evidence](#design-principles-and-evidence)
 - [Known limitations](#known-limitations)
 - [FAQ](#faq)
+- [Upgrading from 6.1](#upgrading-from-61)
 - [Upgrading from 6.0](#upgrading-from-60)
 - [Upgrading from 5.0](#upgrading-from-50)
 - [Upgrading from 4.2](#upgrading-from-42)
@@ -310,6 +311,14 @@ Full rationale: [evidence.md](skills/deciding-and-executing/references/evidence.
 **Will it change my agent memory?** Not by default.
 
 **Why not use someone else's cleanup skill?** You can; the ideas overlap. closing-out shares one interface and set of conventions with deciding-and-executing, and moves more of the checking into a script.
+
+## Upgrading from 6.1
+
+No migration, and the default behavior is unchanged. New and optional: **delegated execution** (standard tier only):
+- Tell the agent "the goal is set, go ahead without asking me every time". It shows you the scope through `gate AB --delegate`, and you agree once.
+- After that, plan changes within the scope no longer need you. Each one is recorded and shown to you at the delivery review.
+- The agent still comes back to you when it would replace a verify command you confirmed, touch an irreversible step, keep failing, clearly exceed the estimated hours, or reach the stop-loss deadline. The review verdict, archiving and deleting the workspace also stay with you.
+- To withdraw it, say so or run `gate revoke`. Design and limits: [design doc](docs/proposals/2026-12-22-delegated-mode.md) (Chinese).
 
 ## Upgrading from 6.0
 

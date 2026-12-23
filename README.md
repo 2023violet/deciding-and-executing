@@ -1,4 +1,4 @@
-> **状态：v6.1.0 本地候选，非稳定发布。** 真实 Agent 的行为对照评测尚未运行；各版本改了什么、验证到哪一层，见 [CHANGELOG](CHANGELOG.md)，历次评审与验收记录在 [docs/history/](docs/history/)。
+> **状态：v6.2.0 本地候选，非稳定发布。** 真实 Agent 的行为对照评测尚未运行；各版本改了什么、验证到哪一层，见 [CHANGELOG](CHANGELOG.md)，历次评审与验收记录在 [docs/history/](docs/history/)。
 
 # deciding-and-executing · 从决策到执行，再到收拾干净
 
@@ -9,7 +9,7 @@
 > **closing-out** 负责整个仓库的知识：工作结束后，让 README、docs、规则文件、决策记录重新与代码现状一致。
 > 闸门由脚本把守。脚本只宣称它能验证的东西：能验证的就强制，不能验证的（比如"是不是真人同意的"）就明说，并交给宿主的审批机制。
 
-![version](https://img.shields.io/badge/version-6.1.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![version](https://img.shields.io/badge/version-6.2.0--candidate-blue) ![spec](https://img.shields.io/badge/Agent%20Skills-open%20spec-green) ![platforms](https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20claude.ai-supported-purple) ![python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-yellow) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ---
 
@@ -28,6 +28,7 @@
 - [设计原则与依据](#设计原则与依据)
 - [已知局限](#已知局限)
 - [常见问题](#常见问题)
+- [从 6.1 升级](#从-61-升级)
 - [从 6.0 升级](#从-60-升级)
 - [从 5.0 升级](#从-50-升级)
 - [从 4.2 升级](#从-42-升级)
@@ -303,6 +304,14 @@ bash dev/evals/closing-out/make_fixture.sh /tmp/fixture-co                      
 **它会改我的 Agent 记忆吗？** 默认不会。
 
 **为什么不直接用别人的收尾技能？** 可以用，思路相通。这里的 closing-out 与 deciding-and-executing 共享一套接口与约定，并把更多检查交给了脚本。
+
+## 从 6.1 升级
+
+不用迁移，默认行为不变。新增可选的**授权执行**（仅标准档）：
+- 对 Agent 说"目标定了，你自己做，别每次都问我"。它会用 `gate AB --delegate` 给你看授权范围，你同意一次就行。
+- 之后 Agent 在范围内改计划不再找你，但每次都记录，交付审查时一起给你看。
+- 换掉你确认过的验证命令、涉及不可逆步骤、反复失败、工时明显超出或到了止损期限，仍会找你。审查结论、归档和删除工作区也一样。
+- 想收回时说一声，或运行 `gate revoke`。设计与边界见[设计文档](docs/proposals/2026-12-22-delegated-mode.md)。
 
 ## 从 6.0 升级
 

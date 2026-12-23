@@ -19,7 +19,7 @@
 | `de.py purge --confirm …` | 删除工作区 |
 | `de.py step … --confirm …` | 开始一个标记为不可逆的步骤 |
 | `de.py replan … --waive …` | 不改计划就继续一个反复失败的步骤 |
-| `de.py gate … --confirm …` | 确认方向或计划（计划里含将要执行的验证命令） |
+| `de.py gate … --confirm …` | 确认方向或计划（计划里含将要执行的验证命令），包括授权执行。授权之后范围内的 `gate B --note` 不带 `--confirm`，不会弹审批 |
 | `de.py review … --confirm …` | 确认交付结论 |
 
 只读命令（`status`、`status --brief`、`check`、`show`、`list`、`preflight`、`coverage`、`handoff`）和不带 `--confirm` 的预览不需要审批。
