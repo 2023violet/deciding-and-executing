@@ -8,7 +8,7 @@
 
 | 组件 | 版本 | 定位 | 路径 |
 |---|---|---|---|
-| deciding-and-executing | 6.1.0 | 核心候选 | `skills/deciding-and-executing/` |
+| deciding-and-executing | 6.2.0 | 核心候选 | `skills/deciding-and-executing/` |
 | closing-out | 2.4.0 | 核心候选 | `skills/closing-out/` |
 | independent-verification | 0.2.0 | **实验候选，非默认安装** | `experimental/independent-verification/skill/independent-verification/` |
 

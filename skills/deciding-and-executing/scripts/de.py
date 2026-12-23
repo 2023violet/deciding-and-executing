@@ -9,6 +9,7 @@
   de.py list                              # 列出本仓库所有工作区
   de.py check    card|plan
   de.py gate     A|B|AB [--confirm TOKEN]       # 闸门 A=决策卡，B=计划，AB=标准档一次确认两者；两步确认
+                 [--delegate] | B --note 说明 | revoke   # 标准档授权执行：范围内的计划改动自行登记；收回授权
   de.py status
   de.py preflight                         # 只读：环境/Git/验证命令检查
   de.py coverage                          # 只读：成功标准与证据对应关系
@@ -895,6 +896,102 @@ def gate_state(plan, ci):
     return {"A": a_state, "B": b_state}
 
 
+# ---------------------------------------------------------------- 授权执行（仅标准档）
+DELEGATED_ESCALATIONS = 3      # 用户上次确认后累计升级到这个次数，说明计划本身可能有问题
+DELEGATED_HOURS_FACTOR = 1.5   # 预计总工时超过确认时的这个倍数，投入已不是用户同意的量级
+
+
+def plan_shape(plan):
+    """计划中受确认保护的内容，用于和用户确认过的版本比较。"""
+    return {"steps": [struct_of(s) for s in plan["steps"]],
+            "other": {k: plan.get(k) for k in ("name", "first_step", "if_then")}}
+
+
+def delegation(plan, ci):
+    """仍然有效的授权；档位升高或决策卡核心内容改变后返回 None。"""
+    g = plan.get("gates", {})
+    d = g.get("D")
+    if not isinstance(d, dict) or plan.get("risk", "standard") != "standard":
+        return None
+    return d if d.get("a_hash") == gate_a_hash(ci) == (g.get("A") or {}).get("hash") else None
+
+
+def grant_delegation(plan, ha, old=None):
+    """用户刚确认过当前计划：以它为新的比较基准，升级次数重新累计；保留已有的改动记录供审查。"""
+    shape = plan_shape(plan)
+    return {"a_hash": ha, "at": (old or {}).get("at") or now(), "baseline": shape, "last": shape,
+            "escalations": 0, "assumption_failed": [], "changes": (old or {}).get("changes", [])}
+
+
+def delegation_blocks(plan, ci, d):
+    """当前计划超出授权的原因；空列表表示 Agent 可以自己登记。始终与用户上次确认的计划比较，小改动不能累积绕过。"""
+    old, new, res = d["baseline"]["steps"], plan["steps"], []
+
+    def irreversible(steps):
+        return {sid_key(s.get("id")): sha(struct_of(s), 16) for s in steps if s.get("irreversible")}
+
+    def pairs(steps):
+        return {(verify_spec(s)[1], c) for s in steps if has_verify(s) for c in [None] + list(s.get("covers") or [])}
+
+    def covered(steps):
+        return {c for s in steps for c in s.get("covers") or []}
+
+    def tested(steps):
+        return {x for s in steps for x in re.findall(r"\bA\d+\b", str(s.get("tests_assumption") or ""))}
+
+    def hours(steps):
+        return sum(s["estimate_h"] for s in steps if isinstance(s.get("estimate_h"), (int, float)))
+
+    before, after = irreversible(old), irreversible(new)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    if changed:
+        res.append("新增、修改或删除了不可逆步骤：%s" % "、".join(changed))
+    lost = pairs(old) - pairs(new)
+    gone = sorted({cmd for cmd, c in lost if c is None})
+    if gone:
+        res.append("确认过的验证命令被删掉或替换：%s" % "；".join(gone))
+    moved = sorted({"%s（标准 %s）" % (cmd, c) for cmd, c in lost if c is not None and cmd not in gone})
+    if moved:
+        res.append("确认过的验证命令不再对应原来的成功标准：%s" % "；".join(moved))
+    known = {cmd for cmd, _ in pairs(old)}
+    for s in new:
+        cmd = verify_spec(s)[1]
+        hints = verify_command_review(cmd) if has_verify(s) and cmd not in known else []
+        if hints:
+            res.append("步骤 %s 的新验证命令有风险提示（%s）：%s" % (sid_key(s.get("id")), "、".join(hints), cmd))
+    if covered(old) - covered(new):
+        res.append("成功标准 %s 不再有步骤覆盖" % sorted(covered(old) - covered(new)))
+    if tested(old) - tested(new):
+        res.append("关键假设 %s 不再有步骤检验" % "、".join(sorted(tested(old) - tested(new))))
+    if d.get("assumption_failed"):
+        res.append("检验关键假设的步骤失败到上限（%s）：方向可能不成立，先和用户重审这条假设" % "、".join(d["assumption_failed"]))
+    if d.get("escalations", 0) >= DELEGATED_ESCALATIONS:
+        res.append("用户上次确认后已累计升级 %d 次" % d["escalations"])
+    if hours(old) > 0 and hours(new) > DELEGATED_HOURS_FACTOR * hours(old):
+        res.append("预计总工时从 %gh 增加到 %gh，超过 %g 倍" % (hours(old), hours(new), DELEGATED_HOURS_FACTOR))
+    if isinstance(ci["deadline"], dt.date) and dt.date.today() >= ci["deadline"]:
+        res.append("已到止损期限 %s：先和用户决定是否执行「%s」" % (ci["deadline"], ci["action"]))
+    return res
+
+
+def plan_changes(old, plan):
+    """与上一次登记的计划相比改了什么，写进改动记录供用户审查。"""
+    new = plan_shape(plan)
+    a = {sid_key(s.get("id")): s for s in old["steps"]}
+    b = {sid_key(s.get("id")): s for s in new["steps"]}
+    res = ["新增步骤 %s：%s" % (k, b[k].get("title")) for k in b if k not in a]
+    res += ["删除步骤 %s：%s" % (k, a[k].get("title")) for k in a if k not in b]
+    for k in b:
+        for f in sorted(set(a.get(k, {})) | set(b[k])) if k in a else []:
+            if a[k].get(f) != b[k].get(f):
+                res.append("步骤 %s 的 %s：%s → %s" % (k, f, json.dumps(a[k].get(f), ensure_ascii=False),
+                                                   json.dumps(b[k].get(f), ensure_ascii=False)))
+    res += ["修改了 %s" % k for k in new["other"] if new["other"][k] != old["other"].get(k)]
+    if not res:
+        res.append("只调整了步骤顺序")
+    return res
+
+
 def effective_max_fails(plan, ci):
     """未经确认的放宽不生效：闸门 A 失效时，取已确认的上限与卡片当前值中较严的一个。"""
     a = plan.get("gates", {}).get("A") or {}
@@ -911,6 +1008,11 @@ def escalate_step(plan, ci, s, source):
         s["escalation"] = {"at": now(), "fails": s["fails"], "struct_hash": sha(struct_of(s), 16),
                            "prev_status": s.get("status", "todo"), "source": source}
         s["status"] = "needs_replan"
+        d = delegation(plan, ci)
+        if d is not None:
+            d["escalations"] = d.get("escalations", 0) + 1
+            if s.get("tests_assumption"):
+                d.setdefault("assumption_failed", []).append(str(s["tests_assumption"]))
     return esc, max_fails
 
 
@@ -952,7 +1054,7 @@ def require_gate_b(ctx, plan, ci):
     gs = gate_state(plan, ci)
     if gs["B"] != "valid":
         raise Refuse("计划未通过闸门 B，或通过后决策卡/计划结构已改变（A=%s，B=%s）。先运行 gate A / gate B 重新确认"
-                     % (gs["A"], gs["B"]), gates=gs, next=gate_next(ctx, plan, gs))
+                     % (gs["A"], gs["B"]), gates=gs, next=gate_next(ctx, plan, gs, ci))
 
 
 def two_step(ctx, kind, payload, confirm, preview):
@@ -1307,10 +1409,46 @@ def gate_b_preview(plan, warnings):
             "说明": "确认计划即同意脚本在验证时执行上面列出的验证命令", "warnings": warnings}
 
 
+DELEGATION_TERMS = {
+    "你同意的是": "目标和止损不变时，Agent 可以自己调整计划并继续执行，不再逐次找你确认；每次改动都会记录，交付审查时一起给你看",
+    "仍会找你的": ["改决策卡", "增删改或开始不可逆步骤", "删掉或替换你确认过的验证命令", "新验证命令有风险提示",
+              "成功标准或关键假设不再有步骤覆盖，或检验假设的步骤失败到上限",
+              "累计升级 %d 次，或预计总工时超过现在的 %g 倍" % (DELEGATED_ESCALATIONS, DELEGATED_HOURS_FACTOR),
+              "到了止损期限", "不改计划就继续反复失败的步骤", "交付审查结论、归档、删除工作区"],
+    "随时收回": "gate revoke"}
+
+
+def register_delegated(ctx, plan, ci, d, ha, hb, note, warnings):
+    """授权范围内的计划改动：由 Agent 登记，如实记为 delegation，不冒充用户确认。"""
+    if gate_state(plan, ci)["B"] == "valid":
+        out({"ok": True, "gate": "B", "delegated": True, "unchanged": True, "next": light_next(ctx, plan=plan, ci=ci)})
+    if not (note or "").strip():
+        raise Refuse("授权范围内的计划改动不需要用户确认，但要用 --note 写明改了什么、为什么", 2,
+                     next=gate_b_next(ctx, plan, ci))
+    changes = plan_changes(d["last"], plan)
+    d["changes"].append({"at": now(), "note": note.strip(), "changes": changes, "hash": hb})
+    d["last"] = plan_shape(plan)
+    plan["gates"]["B"] = {"hash": hb, "a_hash": ha, "at": now(), "confirmed_via": "delegation"}
+    commit(ctx, plan, "gate", "计划改动已按授权登记（未经用户逐次确认）：%s；%s" % (note.strip(), "；".join(changes)),
+           gate="B", hash=hb, via="delegation", note=note.strip(), changes=changes)
+    out({"ok": True, "gate": "B", "delegated": True, "confirmed_via": "delegation", "changes": changes,
+         "warnings": warnings, "next": light_next(ctx, plan=plan, ci=ci)})
+
+
 def cmd_gate(a, ctx):
     ctx.require()
     ci, plan = card_info(ctx), load_plan(ctx)
     gates = plan.setdefault("gates", {})
+    if a.which == "revoke":
+        if gates.pop("D", None) is None:
+            raise Refuse("当前没有授权可收回", 2, next=light_next(ctx, plan, ci))
+        if (gates.get("B") or {}).get("confirmed_via") == "delegation":
+            gates.pop("B")               # 这版计划是 Agent 自己登记的，用户没有确认过
+        commit(ctx, plan, "gate", "授权执行已收回", gate="revoke")
+        out({"ok": True, "gate": "revoke", "next": light_next(ctx, plan=plan, ci=ci)})
+    if a.delegate and (a.which == "A" or plan.get("risk") == "high"):
+        raise Refuse("--delegate 只用于标准档的 gate AB 或 gate B；高风险档的计划改动必须逐次由用户确认", 2,
+                     next=light_next(ctx, plan, ci))
     if a.which in ("A", "AB"):
         errors, warnings_a = card_errors(ci, plan.get("risk", "standard"))
         if errors:
@@ -1321,12 +1459,13 @@ def cmd_gate(a, ctx):
         two_step(ctx, "gate-A", ha, a.confirm, gate_a_preview(ci, warnings_a))
         gates["A"] = {"hash": ha, "at": now(), "confirmed_via": "token", "max_fails": ci["max_fails"]}
         gates.pop("B", None)
+        gates.pop("D", None)
         commit(ctx, plan, "gate", "闸门 A 通过（决策卡已确认）", gate="A", hash=ha)
         out({"ok": True, "gate": "A", "next": nx(ctx, ("check", "plan"), "next.write_plan")})
     if a.which == "B":
         gs = gate_state(plan, ci)
         if gs["A"] != "valid":
-            raise Refuse("闸门 A 未通过或决策卡核心内容已改变，先运行 gate A", gates=gs, next=gate_next(ctx, plan, gs))
+            raise Refuse("闸门 A 未通过或决策卡核心内容已改变，先运行 gate A", gates=gs, next=gate_next(ctx, plan, gs, ci))
         ha = gates["A"]["hash"]
     elif plan.get("risk") == "high":
         raise Refuse("高风险档必须分别确认 gate A 与 gate B：方向和计划各自需要用户看清后同意", 2,
@@ -1337,18 +1476,34 @@ def cmd_gate(a, ctx):
         out({"ok": False, "gate": "B", "errors": errors, "warnings": warnings_b,
              "next": nx(ctx, ("check", "plan"), "next.fix_plan", n=len(errors))}, 1)
     hb = plan_hash(plan)
+    granted = delegation(plan, ci) if a.which == "B" else None
+    extra = {}
+    if granted is not None and not a.delegate:
+        blocks = delegation_blocks(plan, ci, granted)
+        if not blocks:
+            register_delegated(ctx, plan, ci, granted, ha, hb, a.note, warnings_b)
+        extra = {"超出授权，需要用户确认": blocks, "与你上次确认的计划相比": plan_changes(granted["baseline"], plan)}
+    if a.delegate:
+        extra = {"授权执行": DELEGATION_TERMS}
     if a.which == "B":
-        two_step(ctx, "gate-B", hb, a.confirm, gate_b_preview(plan, warnings_b))
+        two_step(ctx, "gate-B", {"b": hb, "delegate": True} if a.delegate else hb, a.confirm,
+                 dict(extra, **gate_b_preview(plan, warnings_b)))
         msg = "闸门 B 通过（计划已确认）"
     else:
-        two_step(ctx, "gate-AB", {"a": ha, "b": hb}, a.confirm,
-                 {"决策卡": gate_a_preview(ci, warnings_a), "计划": gate_b_preview(plan, warnings_b),
+        two_step(ctx, "gate-AB", dict({"a": ha, "b": hb}, **({"delegate": True} if a.delegate else {})), a.confirm,
+                 {**extra, "决策卡": gate_a_preview(ci, warnings_a), "计划": gate_b_preview(plan, warnings_b),
                   "说明": "一次确认同时通过闸门 A（方向）与闸门 B（计划），并同意执行计划里的验证命令"})
         gates["A"] = {"hash": ha, "at": now(), "confirmed_via": "token", "max_fails": ci["max_fails"]}
         msg = "闸门 A、B 一次确认通过（决策卡与计划）"
+        if not a.delegate:
+            gates.pop("D", None)
     gates["B"] = {"hash": hb, "a_hash": ha, "at": now(), "confirmed_via": "token"}
-    commit(ctx, plan, "gate", msg, gate=a.which, hash=hb)
-    out({"ok": True, "gate": a.which, "first_step": plan.get("first_step"), "next": light_next(ctx, plan=plan, ci=ci)})
+    if a.delegate or granted is not None:
+        gates["D"] = grant_delegation(plan, ha, gates.get("D"))
+        msg += "；授权执行有效"
+    commit(ctx, plan, "gate", msg, gate=a.which, hash=hb, delegated="D" in gates)
+    out({"ok": True, "gate": a.which, "delegated": "D" in gates, "first_step": plan.get("first_step"),
+         "next": light_next(ctx, plan=plan, ci=ci)})
 
 
 _LAZY = object()        # collect_status 的 fp 参数：需要时才计算指纹
@@ -1510,10 +1665,21 @@ def esc_text_zh(item):
             % (item["deadline"], item["trigger"], item["action"]))
 
 
+def delegated_changes(plan):
+    return list(((plan.get("gates") or {}).get("D") or {}).get("changes") or [])
+
+
+def delegation_info(plan, ci):
+    d = delegation(plan, ci)
+    return {"active": d is not None, "self_registered_changes": len(delegated_changes(plan)),
+            "needs_user": delegation_blocks(plan, ci, d) if d is not None else []}
+
+
 def status_payload(ctx, snap):
     plan, ci, current, review = snap["plan"], snap["ci"], snap["current"], snap["review"]
     steps = plan["steps"]
     return {"stage": snap["stage"], "gates": snap["gates"], "risk": plan.get("risk", "standard"),
+            "delegation": delegation_info(plan, ci),
             "current_step": {k: current.get(k) for k in ("id", "title", "done_when", "verify", "verify_cmd",
                                                          "verify_argv", "status")} if current else None,
             "counts": snap["counts"], "total": len(steps),
@@ -1709,7 +1875,7 @@ def cmd_replan(a, ctx):
            step=s.get("id"), waived=bool(a.waive), note=a.note)
     gs = gate_state(plan, ci)
     out({"ok": True, "step": s.get("id"), "status": s["status"], "gates": gs,
-         "next": gate_next(ctx, plan, gs) if gs["B"] != "valid"
+         "next": gate_next(ctx, plan, gs, ci) if gs["B"] != "valid"
          else nx(ctx, ("step", s.get("id"), "--status", "in_progress"), "next.start", step=s.get("id"), title=s.get("title"))})
 
 
@@ -1785,6 +1951,7 @@ def cmd_review(a, ctx):
     payload = {"verdict": a.verdict, "blockers": a.blocker, "plan": plan_hash(plan), "fp": fp, "report": report}
     two_step(ctx, "review", payload, a.confirm,
              {"结论": a.verdict, "阻断项": a.blocker, "独立复核报告": report["path"] if report else None,
+              "授权期间的计划改动（未经你逐次确认）": delegated_changes(plan),
               "步骤证据": [{"id": s.get("id"), "最后证据类型": (s.get("evidence") or [{}])[-1].get("kind")}
                        for s in plan["steps"]]})
     plan["review"] = {"verdict": a.verdict, "blockers": a.blocker, "at": now(), "fingerprint": fp,
@@ -1816,6 +1983,7 @@ def strip_h1(text):
 LABELS = {
     "zh": {"title": "# 决策记录：%s", "outcome": "- 结局：%s", "date": "- 归档日期：%s", "sync_pending": "- 知识同步：待完成",
            "review": "- 审查结论：%s", "none": "无", "review_report": "- 独立复核报告：%s（sha %s）",
+           "delegated": "- 授权执行：Agent 自行登记了 %d 次计划改动，未经用户逐次确认",
            "note": "- 说明：本文件是历史记录，描述当时为什么这样决定；系统现状以 README 与 docs 为准。",
            "card": "## 决策卡（归档时版本）", "exec": "## 执行摘要", "retro": "## 复盘",
            "table": ["| # | 步骤 | 状态 | 证据类型 | 证据 |", "|---|---|---|---|---|"],
@@ -1826,6 +1994,7 @@ LABELS = {
     "en": {"title": "# Decision record: %s", "outcome": "- Outcome: %s", "date": "- Archived: %s",
            "sync_pending": "- Knowledge sync: pending", "review": "- Review verdict: %s", "none": "none",
            "review_report": "- Independent review report: %s (sha %s)",
+           "delegated": "- Delegated execution: the agent registered %d plan change(s) without per-change user confirmation",
            "note": "- Note: this is a historical record of why the decision was made; README and docs describe the "
                    "current system.",
            "card": "## Decision card (as archived)", "exec": "## Execution summary", "retro": "## Retro",
@@ -1848,6 +2017,9 @@ MESSAGES = {
         "next.write_plan": "方向已确认：编写 plan.json，然后检查计划",
         "next.fix_plan": "计划还有 {n} 处错误：按 check plan 的提示修改后再检查",
         "next.gate_b": "计划已通过检查：把预览（含将执行的验证命令）给用户看，用户同意后确认计划（闸门 B）",
+        "next.gate_delegated": "计划改动在授权范围内：不需要用户确认，用 --note 写明改了什么、为什么后登记",
+        "next.gate_beyond": "计划改动超出授权：把预览（含超出的原因）给用户看，用户同意后确认计划",
+        "delegated": "授权执行中：计划改动由 Agent 自行登记 {n} 次（未经用户逐次确认）",
         "next.replan_changed": "步骤 {step} 已修改：先解除升级，再重新确认计划",
         "next.edit_step": "步骤 {step} 失败 {fails}/{max} 次已升级：在 plan.json 修改它（拆小、换做法、补前置步骤）后运行 replan；"
                           "不修改而继续，需与用户商量后用 --waive",
@@ -1926,6 +2098,9 @@ MESSAGES = {
         "next.write_plan": "Direction confirmed: write plan.json, then check the plan",
         "next.fix_plan": "The plan still has {n} errors: fix them as check plan reports, then check again",
         "next.gate_b": "The plan passes its checks: show the preview (including the verify commands) and confirm the plan (gate B) once the user agrees",
+        "next.gate_delegated": "The plan change is within the delegation: no user confirmation needed; register it with --note saying what changed and why",
+        "next.gate_beyond": "The plan change goes beyond the delegation: show the preview (with the reasons) and confirm once the user agrees",
+        "delegated": "delegated execution: {n} plan change(s) registered by the agent without per-change user confirmation",
         "next.replan_changed": "Step {step} has been edited: clear the escalation, then re-confirm the plan",
         "next.edit_step": "Step {step} failed {fails}/{max} times and escalated: edit it in plan.json (split it, change approach, add a prerequisite), "
                           "then run replan; to continue unchanged, agree it with the user and use --waive",
@@ -2075,11 +2250,25 @@ def finish_next(ctx, plan, s):
               "next.finish_note", step=s.get("id"))
 
 
-def gate_next(ctx, plan, gs):
+def gate_b_next(ctx, plan, ci):
+    d = delegation(plan, ci)
+    if d is None:
+        return nx(ctx, ("gate", "B"), "next.gate_b")
+    if delegation_blocks(plan, ci, d):
+        return nx(ctx, ("gate", "B"), "next.gate_beyond")
+    return nx(ctx, ("gate", "B", "--note", T(ctx, "ph.note")), "next.gate_delegated")
+
+
+def gate_ab_next(ctx, plan):
+    """授权因决策卡改变而失效时，重新确认的命令带上 --delegate；预览会再次写明授权内容。"""
+    return nx(ctx, ("gate", "AB") + (("--delegate",) if (plan.get("gates") or {}).get("D") else ()), "next.gate_ab")
+
+
+def gate_next(ctx, plan, gs, ci):
     if gs["A"] != "valid":
-        which = "AB" if plan.get("risk", "standard") == "standard" else "A"
-        return nx(ctx, ("gate", which), "next.gate_ab" if which == "AB" else "next.gate_a")
-    return nx(ctx, ("gate", "B"), "next.gate_b")
+        return gate_ab_next(ctx, plan) if plan.get("risk", "standard") == "standard" \
+            else nx(ctx, ("gate", "A"), "next.gate_a")
+    return gate_b_next(ctx, plan, ci)
 
 
 def next_action(ctx, snap, extras):
@@ -2094,7 +2283,7 @@ def next_action(ctx, snap, extras):
         if extras.get("card_errors"):
             return nx(ctx, ("check", "card"), "next.fix_card", n=len(extras["card_errors"]))
         if risk == "standard" and not extras.get("plan_errors"):
-            return nx(ctx, ("gate", "AB"), "next.gate_ab")
+            return gate_ab_next(ctx, plan)
         return nx(ctx, ("gate", "A"), "next.gate_a")
     if stage == "plan":
         for s in steps:
@@ -2102,7 +2291,7 @@ def next_action(ctx, snap, extras):
                 return replan_next(ctx, s, snap["max_fails"])
         if extras.get("plan_errors"):
             return nx(ctx, ("check", "plan"), "next.fix_plan", n=len(extras["plan_errors"]))
-        return nx(ctx, ("gate", "B"), "next.gate_b")
+        return gate_b_next(ctx, plan, ci)
     if snap["deadline_hit"] and stage in ("replan", "execute"):
         return nx(ctx, None, "next.deadline", deadline=ci["deadline"], action=ci["action"])
     if stage == "replan":
@@ -2207,6 +2396,8 @@ def brief_lines(ctx):
                       status=status_label(ctx, cur.get("status", "todo")), fails=cur.get("fails", 0),
                       max=snap["max_fails"])
         lines.append(line)
+        if delegation(plan, ci) is not None:
+            lines.append(T(ctx, "delegated", n=len(delegated_changes(plan))))
         lines += [T(ctx, "brief.esc", text=esc_text(ctx, x)) for x in snap["esc_items"][:3]]
         if snap["stale"]:
             lines.append(T(ctx, "brief.stale", ids=", ".join("#" + s for s in snap["stale"])))
@@ -2277,7 +2468,7 @@ def event_line(ctx, ev):
     elif t in ("replan", "reopen"):
         d = "#%s" % ev.get("step") + (" waived" if ev.get("waived") else "")
     elif t == "gate":
-        d = str(ev.get("gate"))
+        d = str(ev.get("gate")) + (" delegated" if ev.get("via") == "delegation" else "")
     elif t == "review":
         d = str(ev.get("verdict"))
     elif t == "archive":
@@ -2308,6 +2499,7 @@ def handoff_data(ctx, snap):
     return {"ok": True, "read_only": True, "workspace": ctx.rel.replace(os.sep, "/"), "title": card_title(ci),
             "verdict": ci["verdict_raw"], "stage": snap["stage"], "gates": snap["gates"],
             "risk": plan.get("risk", "standard"), "deadline": str(ci["deadline"]) if ci["deadline"] else None,
+            "delegation": delegation_info(plan, ci), "delegated_changes": delegated_changes(plan),
             "max_fails": snap["max_fails"], "fingerprint_error": snap["fp_error"], "steps": steps,
             "note_only_done_steps": snap["note_only"], "escalations": [esc_text(ctx, x) for x in snap["esc_items"]],
             "assumptions": parse_assumptions(ci, plan), "criteria": criteria,
@@ -2321,6 +2513,8 @@ def render_handoff(ctx, h):
     out_lines = [T(ctx, "handoff.title", title=h["title"]), "",
                  T(ctx, "handoff.meta", rel=h["workspace"], verdict=h["verdict"] or none, stage=h["stage"],
                    a=gl["A"], b=gl["B"], risk=h["risk"], deadline=h["deadline"] or none)]
+    if h["delegation"]["active"]:
+        out_lines.append("- " + T(ctx, "delegated", n=len(h["delegated_changes"])))
     if h["fingerprint_error"]:
         out_lines.append(T(ctx, "handoff.fp_unavailable", err=short(h["fingerprint_error"], 120)))
     out_lines += ["", T(ctx, "handoff.steps"), "", T(ctx, "handoff.steps_head"), "|---|---|---|---|---|---|"]
@@ -2430,7 +2624,8 @@ def archive_core(a, ctx, apply):
         L["date"] % dt.date.today().isoformat(),
         L["sync_pending"],
         L["review"] % (review.get("verdict") or L["none"])]
-        + ([L["review_report"] % (rep.get("path"), rep.get("sha"))] if rep else []) + [
+        + ([L["review_report"] % (rep.get("path"), rep.get("sha"))] if rep else [])
+        + ([L["delegated"] % len(delegated_changes(plan))] if delegated_changes(plan) else []) + [
         L["note"], "",
         L["card"], "", strip_h1(ci["text"]).replace("\n## ", "\n### "), "",
         L["exec"], "", "\n".join(rows), "",
@@ -2675,8 +2870,10 @@ def main():
     s = add("check", "只校验，不改状态")
     s.add_argument("target", choices=["card", "plan"])
     s = add("gate", "闸门 A（决策卡）/ B（计划）/ AB（标准档一次确认两者）的两步确认")
-    s.add_argument("which", choices=["A", "B", "AB"])
+    s.add_argument("which", choices=["A", "B", "AB", "revoke"], help="revoke：收回授权执行")
     s.add_argument("--confirm")
+    s.add_argument("--delegate", action="store_true", help="仅标准档：同时授权 Agent 在范围内自己调整计划")
+    s.add_argument("--note", help="授权有效时登记计划改动：改了什么、为什么")
     s = add("status", "当前阶段、闸门、升级与证据状态")
     s.add_argument("--brief", action="store_true",
                    help="纯文本简要状态（≤15 行），给会话开始钩子用；没有工作区时不输出，永远退出 0")
